@@ -551,6 +551,7 @@
 #   0125       steamac (#174): report FP16 denormal preservation with 32_BIT_ONLY
 #              independence. vkd3d-proton needs both for Native16BitShaderOpsSupported
 #              (The Witcher 3 GTAO drew blocks). REPRO_CASE=fp16-denorm.
+#   0126       steamac: register the four native regressions with Mesa’s Meson build.
 #
 # Two meson builds: (1) the host compiler tools mesa_clc + vtn_bindgen2 against Homebrew LLVM
 # (shared) and SPIRV-LLVM-Translator, installed into work/build/host-kosmickrisp/clc; (2) the driver
@@ -649,6 +650,7 @@ PATH="$work/venv/bin:$PATH:$(brew --prefix llvm)/bin" ninja -C "$work/build-clc"
 rm -rf "$work/build"
 PATH="$clc/bin:$work/venv/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=26.0 meson setup "$work/build" "$src" \
 	--buildtype=release -Db_ndebug=true \
+	-Dsteamac-tests="$here/test" \
 	-Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false \
 	-Dglx=disabled -Degl=disabled -Dgbm=disabled -Dzstd=disabled -Dexpat=disabled \
 	-Dllvm=disabled -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=enabled \
@@ -656,32 +658,10 @@ PATH="$clc/bin:$work/venv/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=26.0 meson setup "
 PATH="$clc/bin:$work/venv/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=26.0 ninja -C "$work/build"
 built=$work/build/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
 
-# --- Mesa util regression on macOS: util_queue_finish over the mutex/condvar barrier fallback (0077)
-uqf=$work/util_queue_finish
-eval xcrun clang $("$work/venv/bin/python3" "$here/test/util-cflags.py" "$work/build") \
-	"$here/test/util_queue_finish.c" "$work/build/src/util/libmesa_util.a" \
-	"$work/build/src/c11/impl/libmesa_util_c11.a" -lz -lpthread -framework CoreFoundation -o "$uqf"
-"$uqf"
-
-# --- NIR serialization of shaders with more than 2^20 objects (0080)
-noi=$work/nir_object_ids
-eval xcrun clang $("$work/venv/bin/python3" "$here/test/util-cflags.py" "$work/build" src/compiler/nir/nir_serialize.c) \
-	"$here/test/nir_object_ids.c" "$work/build/src/compiler/nir/libnir.a" "$work/build/src/compiler/libcompiler.a" \
-	"$work/build/src/util/libmesa_util.a" "$work/build/src/util/blake3/libblake3.a" \
-	"$work/build/src/c11/impl/libmesa_util_c11.a" -lz -lpthread -framework CoreFoundation -o "$noi"
-"$noi"
-
-# --- compile pool order (0109): the scheduler alone, against a brute-force model
-cq=$work/compile_queue
-eval xcrun clang $("$work/venv/bin/python3" "$here/test/util-cflags.py" "$work/build" src/kosmickrisp/vulkan/kk_compile_queue.c) \
-	-I"$src/src/kosmickrisp/vulkan" "$src/src/kosmickrisp/vulkan/kk_compile_queue.c" "$here/test/compile_queue.c" -o "$cq"
-"$cq"
-
-# --- keep a faulting batch's metadata across late and out-of-order feedback (0112)
-qh=$work/queue_history
-xcrun clang -std=c11 -Wall -Wextra -Werror -O1 -I"$src/src/kosmickrisp/vulkan" \
-	"$here/test/queue_history.c" -o "$qh"
-"$qh"
+# Name every regression so a missing or empty suite fails the build.
+PATH="$clc/bin:$work/venv/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=26.0 meson test -C "$work/build" \
+	--suite steamac --num-processes 1 --print-errorlogs \
+	util_queue_finish nir_object_ids compile_queue queue_history
 
 # --- stage
 stage=$work/stage
@@ -825,6 +805,7 @@ mv -f "$lib.tmp.$$" "$lib"
 	echo "  0123 = steamac: preserve sample count and render area bounds without attachments"
 	echo "  0124 = steamac: accumulate occlusion queries across Metal encoders"
 	echo "  0125 = steamac: report FP16 denormal preservation for native 16-bit D3D12 shaders (#174)"
+	echo "  0126 = steamac: register the native Meson regressions"
 	echo
 	echo "Known gaps (host/moltenvk/repro/run.sh): transform feedback with strip geometry shaders and"
 	echo "the overflow counter (draft !44928)."
