@@ -101,10 +101,10 @@ def payload_files(payload, *, probes=False):
         for name in (*OVERLAYS, *DRIVER, "nptunix.dll"):
             yield payload / arch / name
         if probes:
-            yield payload / arch / "probe.exe"
-            yield payload / arch / "d3d9.exe"
+            for probe in ("probe.exe", "d3d9.exe", "d3d11.exe"):
+                yield payload / arch / probe
     if probes:
-        for api in ("d3d10", "d3d11", "d3d12"):
+        for api in ("d3d10", "d3d12"):
             yield payload / f"{api}.exe"
 
 
