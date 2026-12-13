@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stage an opt-in D3DMetal Proton tool without editing the game or stock Proton."""
+"""Stage a single GPTK tool without editing the game or stock Proton."""
 
 from pathlib import Path
 import runpy
@@ -16,11 +16,13 @@ SOURCE = "/usr/lib/steamac/steam-dxmt-tool"
 MARKER = ".steamac-d3dmetal-test"
 DXVK = Path("files/lib/wine/dxvk/aarch64-windows")
 VKD3D = Path("files/lib/wine/vkd3d-proton/aarch64-windows")
+# Proton copies API providers from its own directories when it prepares a prefix.
 OVERLAYS = {
-    "d3d11.dll": DXVK / "d3d11.dll",
-    "dxgi.dll": DXVK / "dxgi.dll",
+    **{dll: DXVK / dll for dll in ("d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")},
     "d3d12.dll": VKD3D / "d3d12.dll",
 }
+DRIVER = ("steamac-gptk.dll", "vulkan-1.dll", "vulkan_dzn.dll", "DXIL.dll", "dzn_icd.json",
+          "d3d10.dll", "d3d10_1.dll", "gptk-dxgi.dll", "gptk-d3d11.dll")
 
 RUN = r"""#!/bin/sh
 set -eu
@@ -29,13 +31,21 @@ here=${0%/*}
 if [ "$(cat @BOOT_FILE@ 2>/dev/null)" != "@BOOT_ID@" ]; then
     exec @STOCK@ "$@"
 fi
-export STEAM_COMPAT_DATA_PATH="${STEAM_COMPAT_DATA_PATH:?}-steamac-@MODE@"
+# Preserve existing saves. Prefer the original direct prefix when both exist.
+base=${STEAM_COMPAT_DATA_PATH:?}
+export STEAM_COMPAT_DATA_PATH="$base-steamac-d3dmetal"
+for old in "$base-steamac-dozen" "$base-steamac-dozen32"; do
+    if [ ! -d "$STEAM_COMPAT_DATA_PATH" ] && [ -d "$old" ]; then
+        export STEAM_COMPAT_DATA_PATH="$old"
+    fi
+done
 export WINEDLLPATH="$here/transport${WINEDLLPATH:+:$WINEDLLPATH}"
-# DXVK's d3d10core imports D3D11CoreCreateDevice, which Neptune doesn't export.
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3d11,dxgi,d3d12=n;d3d10core=;nptunix=b"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,d3d12,vulkan-1=n;nptunix=b;winevulkan,dxcore="
+export STEAMAC_DOZEN_HWND=1
 system32=$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32
 mkdir -p "$STEAM_COMPAT_DATA_PATH"
 # Proton can remove untracked DLLs when rebuilding a prefix after an update.
+refresh=0
 want=$(grep -m1 '^CURRENT_PREFIX_VERSION=' "$here/proton" | cut -d'"' -f2)
 have=$(cat "$STEAM_COMPAT_DATA_PATH/version" 2>/dev/null || :)
 if [ ! -d "$system32" ] || [ -z "$want" ] || [ "$have" != "$want" ]; then
@@ -54,27 +64,37 @@ install_driver() {
         fi
     done
 }
-install_driver "$system32" "$here/transport/x86_64-windows/nptunix.dll"
-if [ -d "$here/dozen" ]; then
-    install_driver "$system32" "$here/dozen/x86_64-windows/"*
-    install_driver "${system32%/*}/syswow64" "$here/dozen/i386-windows/"* "$here/transport/i386-windows/nptunix.dll"
-    export STEAMAC_DOZEN_HWND=1
-    export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;d3d9,vulkan-1=n;winevulkan,dxcore="
-    # The Windows loader can ignore VK_DRIVER_FILES for elevated Wine processes.
-    marker=$STEAM_COMPAT_DATA_PATH/.dozen-registered
-    if [ "${refresh:-0}" = 1 ] || ! cmp -s "$system32/register-dozen.bat" "$marker"; then
-        "$here/proton" runinprefix cmd.exe /d /c C:\\windows\\system32\\register-dozen.bat
-        cp "$system32/register-dozen.bat" "$marker"
-    fi
+install_driver "$system32" "$here/driver/x86_64-windows/"* "$here/transport/x86_64-windows/nptunix.dll"
+install_driver "${system32%/*}/syswow64" "$here/driver/i386-windows/"* "$here/transport/i386-windows/nptunix.dll"
+# The Windows loader can ignore VK_DRIVER_FILES for elevated Wine processes.
+marker=$STEAM_COMPAT_DATA_PATH/.dozen-registered
+if [ "$refresh" = 1 ] || ! cmp -s "$system32/register-dozen.bat" "$marker"; then
+    "$here/proton" runinprefix cmd.exe /d /c C:\\windows\\system32\\register-dozen.bat
+    cp "$system32/register-dozen.bat" "$marker"
 fi
 exec "$here/proton" "$@"
 """
 
 
-def stage_tool(steam, payload, dxmt, *, dozen=False, scratch_root=None,
+def payload_files(payload, *, probes=False):
+    """Files required before booting a VM on the user's disk."""
+    yield payload / "register.bat"
+    yield payload / "aarch64-unix/nptunix.so"
+    for arch in ("i386-windows", "x86_64-windows"):
+        for name in (*OVERLAYS, *DRIVER, "nptunix.dll"):
+            yield payload / arch / name
+        if probes:
+            yield payload / arch / "probe.exe"
+            yield payload / arch / "d3d9.exe"
+    if probes:
+        for api in ("d3d10", "d3d11", "d3d12"):
+            yield payload / f"{api}.exe"
+
+
+def stage_tool(steam, payload, dxmt, *, scratch_root=None,
                boot_file=Path("/proc/sys/kernel/random/boot_id")):
     stock = (steam / "steamapps/common" / PROTON).resolve()
-    # Both tools rely on Proton resolving DLLs relative to the staged entry point.
+    # The tool relies on Proton resolving DLLs relative to the staged entry point.
     if dxmt["ARGV0_BASE"] not in (stock / "proton").read_text():
         raise ValueError(f"Proton does not take its directory from argv[0]: {stock}")
     command = dxmt["COMMANDLINE"]
@@ -82,23 +102,18 @@ def stage_tool(steam, payload, dxmt, *, dozen=False, scratch_root=None,
     if manifest.count(command) != 1 or not (stock / "files/bin-arm64/wine").is_file():
         raise ValueError("unsupported SteamOS Proton 11 layout")
 
-    mode = "dozen" if dozen else "d3dmetal"
-    tool_id = TOOL + "_dozen" if dozen else TOOL
-    name = "SteamMac D3DMetal (Dozen)" if dozen else "SteamMac D3DMetal"
-    overlays = {target: payload / "x86_64-windows" / dll for dll, target in OVERLAYS.items()}
-    if dozen:
-        # Proton copies these by API. D3D11/12 stay on Neptune even with Dozen installed.
-        overlays[DXVK / "d3d9.dll"] = payload / "x86_64-windows/d3d9.dll"
-        for target in list(overlays):
-            overlays[target.parent.with_name("i386-windows") / target.name] = payload / "i386-windows" / target.name
-    destination = steam / "compatibilitytools.d" / f"steamac-{mode}-test"
+    overlays = {}
+    for dll, target in OVERLAYS.items():
+        overlays[target] = payload / "x86_64-windows" / dll
+        overlays[target.parent.with_name("i386-windows") / dll] = payload / "i386-windows" / dll
+    destination = steam / "compatibilitytools.d/steamac-d3dmetal-test"
     if scratch_root is not None:
         destination = scratch_root / "bundle"
     if destination.is_symlink() or (destination.exists() and not (destination / MARKER).is_file()):
         raise ValueError(f"refusing to replace an unmanaged tool at {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     private_dirs = {parent for path in overlays for parent in path.parents}
-    private_files = dxmt["SKIP"] | {"run", "transport", "dozen"}
+    private_files = dxmt["SKIP"] | {"run", "transport", "driver"}
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".d3dmetal-stage-") as folder:
         scratch = Path(folder)
         bundle = scratch / "bundle"
@@ -115,20 +130,17 @@ def stage_tool(steam, payload, dxmt, *, dozen=False, scratch_root=None,
 
         for target, source in overlays.items():
             shutil.copyfile(source, tool / target)
-        carriers = ["x86_64-windows", "aarch64-windows", "aarch64-unix"]
-        if dozen:
-            carriers.append("i386-windows")
-            for arch in ("x86_64-windows", "i386-windows"):
-                driver = tool / "dozen" / arch
-                driver.mkdir(parents=True)
-                for dll in ("vulkan-1.dll", "vulkan_dzn.dll", "DXIL.dll", "dzn_icd.json"):
-                    shutil.copyfile(payload / arch / dll, driver / dll)
-            register = tool / "dozen/x86_64-windows/register-dozen.bat"
-            with register.open("w", newline="\r\n") as batch:
-                batch.write((payload / "register.bat").read_text())
-        for arch in carriers:
+        for arch in ("x86_64-windows", "i386-windows"):
+            driver = tool / "driver" / arch
+            driver.mkdir(parents=True)
+            for dll in DRIVER:
+                shutil.copyfile(payload / arch / dll, driver / dll)
+        register = tool / "driver/x86_64-windows/register-dozen.bat"
+        with register.open("w", newline="\r\n") as batch:
+            batch.write((payload / "register.bat").read_text())
+        for arch in ("x86_64-windows", "i386-windows", "aarch64-windows", "aarch64-unix"):
             dll = "nptunix.so" if arch == "aarch64-unix" else "nptunix.dll"
-            source = "x86_64-windows" if dozen and arch == "aarch64-windows" else arch
+            source = "x86_64-windows" if arch == "aarch64-windows" else arch
             target = tool / "transport" / arch / dll
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(payload / source / dll, target)
@@ -136,14 +148,14 @@ def stage_tool(steam, payload, dxmt, *, dozen=False, scratch_root=None,
 
         launcher = tool / "run"
         boot_id = uuid.UUID(boot_file.read_text().strip())
-        launcher.write_text(RUN.replace("@MODE@", mode).replace("@BOOT_ID@", str(boot_id))
+        launcher.write_text(RUN.replace("@BOOT_ID@", str(boot_id))
                             .replace("@BOOT_FILE@", shlex.quote(str(boot_file)))
                             .replace("@STOCK@", shlex.quote(str(stock / "proton"))))
         launcher.chmod(0o755)
         (tool / "toolmanifest.vdf").write_text(manifest.replace(command, '"/run %verb%"'))
         (bundle / "compatibilitytool.vdf").write_text(
-            '"compatibilitytools" { "compat_tools" { "' + tool_id + '" {\n'
-            '"install_path" "tool"\n"display_name" "' + name + '"\n'
+            '"compatibilitytools" { "compat_tools" { "' + TOOL + '" {\n'
+            '"install_path" "tool"\n"display_name" "Game Porting Toolkit (GPTK)"\n'
             '"from_oslist" "windows"\n"to_oslist" "linux"\n} } }\n'
         )
         (bundle / MARKER).touch()
@@ -156,13 +168,22 @@ def stage_tool(steam, payload, dxmt, *, dozen=False, scratch_root=None,
             if previous.exists():
                 previous.rename(destination)
             raise
+    # Retire only our old menu entries after the complete replacement is live.
+    # Leave their prefixes and files intact, including any unmanaged lookalikes.
+    if scratch_root is None:
+        for old, marker in (("steamac-dozen-test", MARKER), ("steamac-dozen32-test", ".steamac-dozen32-test")):
+            legacy = destination.parent / old
+            manifest = legacy / "compatibilitytool.vdf"
+            if legacy.is_symlink() or not (legacy / marker).is_file() or manifest.is_symlink():
+                continue
+            if manifest.is_file():
+                manifest.rename(legacy / "compatibilitytool.vdf.disabled")
     return destination
 
 
 if __name__ == "__main__":
     steam = Path.home() / ".local/share/Steam"
-    if len(sys.argv) not in (2, 3, 4) or (len(sys.argv) > 2 and sys.argv[2] != "--dozen"):
-        raise SystemExit("usage: stage-d3dmetal-tool.py PAYLOAD [--dozen [SCRATCH]]")
-    scratch = Path(sys.argv[3]) if len(sys.argv) == 4 else None
-    print(stage_tool(steam, Path(sys.argv[1]), runpy.run_path(SOURCE),
-                     dozen=len(sys.argv) > 2, scratch_root=scratch))
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: stage-d3dmetal-tool.py PAYLOAD [SCRATCH]")
+    scratch = Path(sys.argv[2]) if len(sys.argv) == 3 else None
+    print(stage_tool(steam, Path(sys.argv[1]), runpy.run_path(SOURCE), scratch_root=scratch))
