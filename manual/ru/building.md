@@ -269,10 +269,10 @@ SSH включён у dev-лаунчера (`work/out/steamac-vm`, `./run.sh`, �
 
 ## D3DMetal (GPTK)
 
-Для эксперимента нужны Rosetta, своя копия `D3DMetal.framework` из Apple Game Porting Toolkit,
+Для работы с GPTK нужны Rosetta, своя копия `D3DMetal.framework` из Apple Game Porting Toolkit,
 свежие гостевые артефакты и выключенная ВМ SteamOS с установленным Proton 11.0 (ARM64).
 Задайте `LLVM_MINGW` и `STEAMAC_AARCH64_SYSROOT` по [инструкции](../../guest/neptune/dozen/README.md).
-Для D3D11/12 собирать Dozen и задавать `DOZEN_DIR` не нужно.
+Укажите пути к DXIL для x64 и x86 в `DXIL_DLL` и `DXIL_X86`. Установите CMake и glslangValidator.
 
 ```sh
 ./build.sh host
@@ -281,10 +281,11 @@ D3DMETAL_FRAMEWORK_PATH="/path/to/D3DMetal.framework" \
   sh scripts/test/run-d3dmetal-vm.sh "/path/to/steamos.img" work/out
 ```
 
-В настройках совместимости игры в Steam выберите **SteamMac D3DMetal**, для Windows Vulkan и D3D9 —
-**SteamMac D3DMetal (Dozen)**. Для D3D10 оставьте штатный Proton. У каждого инструмента свой префикс:
-перед переключением сделайте копию локальных сохранений. При обычной загрузке или ошибке установки
-выбранного инструмента запустится штатный Proton с исходным префиксом.
+В настройках совместимости игры в Steam выберите **Game Porting Toolkit (GPTK)**.
+D3D11/12 обращаются к Neptune напрямую. Для Windows Vulkan и поддерживаемых игр D3D9/10
+автоматически используется Dozen. У GPTK отдельный префикс. Перед переключением сделайте
+копию локальных сохранений. При обычной загрузке или ошибке установки инструмента
+запустится штатный Proton с исходным префиксом.
 
 ## Создание диска SteamOS без Docker (Creating the SteamOS disk without Docker)
 
