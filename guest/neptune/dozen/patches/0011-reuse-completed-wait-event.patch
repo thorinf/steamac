@@ -1,0 +1,62 @@
+Subject: [PATCH] dozen: reuse one completed wait event per device
+Source: osy/virtio-win-mesa, pinned by guest/neptune/source.env
+
+Creating and closing an event through Wine adds two server calls to
+every blocking wait. Let one waiter at a time take the idle event.
+Concurrent callers create their own and only a consumed auto-reset
+event can go back into the slot. A timeout may still fire later.
+
+diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
+--- a/src/microsoft/vulkan/dzn_private.h
++++ b/src/microsoft/vulkan/dzn_private.h
+@@ -289,6 +289,9 @@
+    ID3D12Device12 *dev12;
+    ID3D12Device13 *dev13;
+    ID3D12DeviceConfiguration *dev_config;
++#ifdef _WIN32
++   HANDLE idle_wait_event;
++#endif
+
+    struct dzn_meta_indirect_draw indirect_draws[DZN_NUM_INDIRECT_DRAW_TYPES];
+    struct dzn_meta_triangle_fan_rewrite_index triangle_fan[DZN_NUM_INDEX_TYPE];
+diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
+--- a/src/microsoft/vulkan/dzn_device.c
++++ b/src/microsoft/vulkan/dzn_device.c
+@@ -2245,6 +2245,10 @@
+       ID3D12Device1_Release(device->dev13);
+
+    vk_device_finish(&device->vk);
++#ifdef _WIN32
++   if (device->idle_wait_event)
++      CloseHandle(device->idle_wait_event);
++#endif
+    vk_free2(&instance->vk.alloc, pAllocator, device);
+ }
+
+diff --git a/src/microsoft/vulkan/dzn_sync.c b/src/microsoft/vulkan/dzn_sync.c
+--- a/src/microsoft/vulkan/dzn_sync.c
++++ b/src/microsoft/vulkan/dzn_sync.c
+@@ -168,7 +168,9 @@
+       return status;
+
+ #ifdef _WIN32
+-   HANDLE event = CreateEventA(NULL, false, false, NULL);
++   HANDLE event = InterlockedExchangePointer(&ddev->idle_wait_event, NULL);
++   if (!event)
++      event = CreateEventA(NULL, false, false, NULL);
+    if (event == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ #else
+@@ -232,7 +234,11 @@
+    DWORD res =
+       WaitForSingleObject(event, timeout_ms);
+
+-   CloseHandle(event);
++   /* Only a consumed auto-reset event is safe to reuse. A timeout may still fire. */
++   if (res == WAIT_OBJECT_0)
++      event = InterlockedExchangePointer(&ddev->idle_wait_event, event);
++   if (event)
++      CloseHandle(event);
+    VkResult ret = VK_SUCCESS;
+    if (res == WAIT_TIMEOUT)
+       ret = VK_TIMEOUT;

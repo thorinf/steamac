@@ -61,12 +61,14 @@ sh scripts/test/run-d3dmetal-vm.sh "$DISK" work/out
 The first boot uses a temporary prefix and shuts down. The runner exits with an error if a
 probe fails. Look for `GPTK probe status 0` in
 `share/guest.log`. Both 32-bit and 64-bit probes check Vulkan readback, D3D9 rendering (120 presents)
-and direct D3D11 without Vulkan. The Vulkan test verifies a fill across two 4 MiB upload chunks and
-a partial tail. D3D11 copies between two staging buffers that each exceed the 16 MiB map pool.
+and direct D3D11 without Vulkan. The Vulkan test polls fences before and after reset and submission,
+checks wait-any and wait-all, and verifies a fill spanning two 4 MiB chunks and a partial tail.
+D3D11 copies between two staging buffers that each exceed the 16 MiB map pool.
 The 64-bit probes also check D3D10 readback, the D3D10.1 entry point at feature level 10.0
 and direct D3D12 without Vulkan.
 The D3D12 check shares one device among four workers. Each requests different texture widths and
 checks full and partial replies so a result sent to the wrong worker fails the probe.
+It also checks blocking fence waits, late notifications after handle reuse, and fence rewinds.
 The second boot registers the tool in Steam.
 
 ## Existing games

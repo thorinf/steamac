@@ -1,0 +1,52 @@
+Subject: [PATCH] dozen: check fence values before registering a wait
+Source: osy/virtio-win-mesa, pinned by guest/neptune/source.env
+
+A zero-time wait on a new Wine event races the round trip through Neptune.
+Read the current values for status queries and expired waits. Only arm an
+event when the condition is still pending and there is time to wait.
+
+diff --git a/src/microsoft/vulkan/dzn_sync.c b/src/microsoft/vulkan/dzn_sync.c
+--- a/src/microsoft/vulkan/dzn_sync.c
++++ b/src/microsoft/vulkan/dzn_sync.c
+@@ -131,6 +131,28 @@
+ }
+
+ static VkResult
++dzn_sync_poll(struct vk_device *device,
++              uint32_t count,
++              const struct vk_sync_wait *waits,
++              bool any)
++{
++   for (uint32_t i = 0; i < count; i++) {
++      struct dzn_sync *sync = container_of(waits[i].sync, struct dzn_sync, vk);
++      const uint64_t target = (sync->vk.flags & VK_SYNC_IS_TIMELINE) ? waits[i].wait_value : 1;
++      const uint64_t completed = ID3D12Fence_GetCompletedValue(sync->fence);
++      if (completed == UINT64_MAX && vk_device_check_status(device) != VK_SUCCESS)
++         return VK_ERROR_DEVICE_LOST;
++
++      if (any && completed >= target)
++         return VK_SUCCESS;
++      if (!any && completed < target)
++         return VK_TIMEOUT;
++   }
++
++   return any ? VK_TIMEOUT : VK_SUCCESS;
++}
++
++static VkResult
+ dzn_sync_wait(struct vk_device *device,
+               uint32_t wait_count,
+               const struct vk_sync_wait *waits,
+@@ -138,6 +160,12 @@
+               uint64_t abs_timeout_ns)
+ {
+    struct dzn_device *ddev = container_of(device, struct dzn_device, vk);
++
++   /* A Neptune notification may arrive too late even for an already completed fence. */
++   VkResult status = dzn_sync_poll(device, wait_count, waits, wait_flags & VK_SYNC_WAIT_ANY);
++   if (status != VK_TIMEOUT || abs_timeout_ns == 0 ||
++       (abs_timeout_ns != OS_TIMEOUT_INFINITE && abs_timeout_ns <= os_time_get_nano()))
++      return status;
+
+ #ifdef _WIN32
+    HANDLE event = CreateEventA(NULL, false, false, NULL);

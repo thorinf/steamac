@@ -5,13 +5,41 @@
 #include <windows.h>
 #include <vulkan/vulkan.h>
 
-#define CHECK(call) do { \
+#define EXPECT(call, expected) do { \
     VkResult result = (call); \
-    if (result != VK_SUCCESS) { \
-        printf("%s failed (%d)\n", #call, result); \
+    if (result != (expected)) { \
+        printf("%s returned %d, expected %s\n", #call, result, #expected); \
         exit(1); \
     } \
 } while (0)
+#define CHECK(call) EXPECT(call, VK_SUCCESS)
+
+static void check_fences(VkDevice device, VkQueue queue)
+{
+    VkFenceCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        .flags = VK_FENCE_CREATE_SIGNALED_BIT,
+    };
+    VkFence fences[2];
+    CHECK(vkCreateFence(device, &info, NULL, &fences[0]));
+    CHECK(vkCreateFence(device, &info, NULL, &fences[1]));
+    CHECK(vkGetFenceStatus(device, fences[0]));
+
+    for (int i = 0; i < 2; i++) {
+        CHECK(vkResetFences(device, 1, fences));
+        EXPECT(vkGetFenceStatus(device, fences[0]), VK_NOT_READY);
+        CHECK(vkWaitForFences(device, 2, fences, VK_FALSE, 0));
+        EXPECT(vkWaitForFences(device, 2, fences, VK_TRUE, 0), VK_TIMEOUT);
+        EXPECT(vkWaitForFences(device, 1, fences, VK_TRUE, 1000000), VK_TIMEOUT);
+
+        CHECK(vkQueueSubmit(queue, 0, NULL, fences[0]));
+        CHECK(vkWaitForFences(device, 1, fences, VK_TRUE, 5000000000ULL));
+        CHECK(vkWaitForFences(device, 2, fences, VK_TRUE, 0));
+        CHECK(vkGetFenceStatus(device, fences[0]));
+    }
+    vkDestroyFence(device, fences[0], NULL);
+    vkDestroyFence(device, fences[1], NULL);
+}
 
 enum buffer_mode { BASIC, POOLED, DEDICATED };
 
@@ -90,6 +118,7 @@ int main(void)
     puts("Vulkan device created");
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
+    check_fences(device, queue);
 
     int failed = check_buffer(physical_device, device, queue, family, BASIC);
     failed |= check_buffer(physical_device, device, queue, family, POOLED);
