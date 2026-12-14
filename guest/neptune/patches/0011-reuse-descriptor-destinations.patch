@@ -1,0 +1,148 @@
+Subject: [PATCH] neptune: resolve a D3D12 descriptor destination once
+Source: osy/virtio-win-mesa, pinned by guest/neptune/source.env
+
+A descriptor write orders outstanding readers before dispatch, then records
+the new writer. The destination heap stays live through both steps. Retain
+its slot range on the stack instead of repeating the heap lookup and range
+calculation. Keep the original ordering for copies with multiple ranges.
+
+diff --git a/src/virtio/neptune/npt_overrides_d3d12_device.c b/src/virtio/neptune/npt_overrides_d3d12_device.c
+--- a/src/virtio/neptune/npt_overrides_d3d12_device.c
++++ b/src/virtio/neptune/npt_overrides_d3d12_device.c
+@@ -363,21 +363,32 @@
+    return h;
+ }
+
+-/* Single ring, before a write of `n` descriptors from `handle` is
+- * appended: publish every other thread's staged write of and read from
+- * those slots, so this write decodes after them. */
++/* Keep the resolved destination only for the duration of this API call.
++ * The caller owns the heap until the write returns. */
++struct npt_desc_range {
++   struct npt_d3d12_desc_heap *heap;
++   uint32_t first, count;
++};
++
++static struct npt_desc_range
++desc_write_range(uint64_t handle, uint32_t n)
++{
++   struct npt_desc_range dst = { 0 };
++   dst.heap = desc_tracked_slots(handle, n, &dst.first, &dst.count);
++   return dst;
++}
++
++/* Publish staged reads and writes before overwriting these slots. */
+ static void
+-npt_d3d12_desc_before_write(struct npt_ring *ring, uint64_t handle,
+-                            uint32_t n)
+-{
+-   uint32_t first, count;
+-   struct npt_d3d12_desc_heap *h;
+-   if (!ring || !ring->staging ||
+-       !(h = desc_tracked_slots(handle, n, &first, &count)))
++npt_d3d12_desc_before_write(struct npt_ring *ring, struct npt_desc_range dst)
++{
++   if (!ring || !ring->staging || !dst.heap)
+       return;
++   struct npt_d3d12_desc_heap *h = dst.heap;
++   const uint32_t first = dst.first;
+    const uint32_t self = npt_ring_stage_self_index(ring);
+    const uint64_t self_bit = self ? 1ull << (self - 1) : 0;
+-   for (uint32_t i = 0; i < count; i++) {
++   for (uint32_t i = 0; i < dst.count; i++) {
+       npt_ring_stage_ensure_flushed(
+          ring, atomic_load_explicit(&h->slots[first + i],
+                                     memory_order_acquire));
+@@ -392,20 +403,17 @@
+    }
+ }
+
+-/* `n` descriptors from `handle` were just written by a command on
+- * `ring`. */
+ static void
+-npt_d3d12_desc_note_write(struct npt_ring *ring, uint64_t handle, uint32_t n)
+-{
+-   uint32_t first, count;
+-   struct npt_d3d12_desc_heap *h;
+-   if (!ring || !(h = desc_tracked_slots(handle, n, &first, &count)))
++npt_d3d12_desc_note_write(struct npt_ring *ring, struct npt_desc_range dst)
++{
++   if (!ring || !dst.heap)
+       return;
+    const uint64_t last = ring->staging
+       ? npt_ring_stage_last_ref(ring)
+       : DESC_LAST_PACK(ring->id, npt_ring_seqno_now(ring));
+-   for (uint32_t i = 0; i < count; i++)
+-      atomic_store_explicit(&h->slots[first + i], last, memory_order_release);
++   for (uint32_t i = 0; i < dst.count; i++)
++      atomic_store_explicit(&dst.heap->slots[dst.first + i], last,
++                            memory_order_release);
+ }
+
+ void
+@@ -554,9 +562,10 @@
+    iface##_##method##_override sig                                       \
+    {                                                                     \
+       struct npt_ring *ring = npt_com_self_ring(self);                   \
+-      npt_d3d12_desc_before_write(ring, (dest).ptr, 1);                  \
++      struct npt_desc_range dst = desc_write_range((dest).ptr, 1);       \
++      npt_d3d12_desc_before_write(ring, dst);                            \
+       npt_##iface##_default_##method call;                               \
+-      npt_d3d12_desc_note_write(ring, (dest).ptr, 1);                    \
++      npt_d3d12_desc_note_write(ring, dst);                              \
+    }
+
+ DESC_WRITE_OVERRIDE(id3d12device, CreateConstantBufferView,
+@@ -615,21 +624,27 @@
+       npt_d3d12_desc_order_read(
+          ring, pSrcDescriptorRangeStarts[i].ptr,
+          pSrcDescriptorRangeSizes ? pSrcDescriptorRangeSizes[i] : 1);
++   struct npt_desc_range dst = { 0 };
+    for (UINT i = 0; i < NumDestDescriptorRanges && pDestDescriptorRangeStarts;
+-        i++)
+-      npt_d3d12_desc_before_write(
+-         ring, pDestDescriptorRangeStarts[i].ptr,
++        i++) {
++      dst = desc_write_range(
++         pDestDescriptorRangeStarts[i].ptr,
+          pDestDescriptorRangeSizes ? pDestDescriptorRangeSizes[i] : 1);
++      npt_d3d12_desc_before_write(ring, dst);
++   }
+    npt_id3d12device_default_CopyDescriptors(
+       self, NumDestDescriptorRanges, pDestDescriptorRangeStarts,
+       pDestDescriptorRangeSizes, NumSrcDescriptorRanges,
+       pSrcDescriptorRangeStarts, pSrcDescriptorRangeSizes,
+       DescriptorHeapsType);
+-   for (UINT i = 0; i < NumDestDescriptorRanges && pDestDescriptorRangeStarts;
++   /* Keep the last range across dispatch. Revisit earlier ranges only
++    * for multi-range copies, without allocating temporary storage. */
++   for (UINT i = 0; i + 1 < NumDestDescriptorRanges && pDestDescriptorRangeStarts;
+         i++)
+-      npt_d3d12_desc_note_write(
+-         ring, pDestDescriptorRangeStarts[i].ptr,
+-         pDestDescriptorRangeSizes ? pDestDescriptorRangeSizes[i] : 1);
++      npt_d3d12_desc_note_write(ring, desc_write_range(
++         pDestDescriptorRangeStarts[i].ptr,
++         pDestDescriptorRangeSizes ? pDestDescriptorRangeSizes[i] : 1));
++   npt_d3d12_desc_note_write(ring, dst);
+ }
+
+ static void NPT_STDMETHODCALLTYPE
+@@ -642,13 +657,13 @@
+    struct npt_ring *ring = npt_com_self_ring(self);
+    npt_d3d12_desc_order_read(ring, SrcDescriptorRangeStart.ptr,
+                              NumDescriptors);
+-   npt_d3d12_desc_before_write(ring, DestDescriptorRangeStart.ptr,
+-                               NumDescriptors);
++   const struct npt_desc_range dst =
++      desc_write_range(DestDescriptorRangeStart.ptr, NumDescriptors);
++   npt_d3d12_desc_before_write(ring, dst);
+    npt_id3d12device_default_CopyDescriptorsSimple(
+       self, NumDescriptors, DestDescriptorRangeStart, SrcDescriptorRangeStart,
+       DescriptorHeapsType);
+-   npt_d3d12_desc_note_write(ring, DestDescriptorRangeStart.ptr,
+-                             NumDescriptors);
++   npt_d3d12_desc_note_write(ring, dst);
+ }
+
+ static D3D12_GPU_DESCRIPTOR_HANDLE * NPT_STDMETHODCALLTYPE
