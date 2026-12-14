@@ -2,8 +2,9 @@ Subject: [PATCH] dozen: skip unchanged graphics state over Neptune
 Source: osy/virtio-win-mesa, pinned by guest/neptune/source.env
 
 Repeated pipeline binds in DXVK send millions of redundant commands
-through Neptune. Track topology, blend constants and graphics system
-values per command list. Internal draws also set topology. Invalidate
+through Neptune. Track topology, blend constants, vertex buffer views
+and graphics system values per command list. Keep changed vertex bindings
+in one contiguous range. Internal draws also set topology. Invalidate
 the saved root arguments on signature changes, internal draws and
 indirect draws. Only native view instancing uses the view mask.
 
@@ -142,7 +143,7 @@ diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cm
 
     VkImageResolve2 region = {
        .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
-@@ -5133,11 +5150,8 @@
+@@ -5133,16 +5150,16 @@
           cmdbuf->state.dirty |= DZN_CMD_DIRTY_DEPTH_BOUNDS;
        }
 
@@ -151,12 +152,53 @@ diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cm
 -                sizeof(cmdbuf->state.blend.constants));
 -         cmdbuf->state.dirty |= DZN_CMD_DIRTY_BLEND_CONSTANTS;
 -      }
+-
+-      for (uint32_t vb = 0; vb < gfx->vb.count; vb++)
 +      if (!gfx->blend.dynamic_constants)
 +         dzn_CmdSetBlendConstants(commandBuffer, gfx->blend.constants);
-
-       for (uint32_t vb = 0; vb < gfx->vb.count; vb++)
++
++      bool strides_changed = false;
++      for (uint32_t vb = 0; vb < gfx->vb.count; vb++) {
++         strides_changed |= cmdbuf->state.vb.views[vb].StrideInBytes != gfx->vb.strides[vb];
           cmdbuf->state.vb.views[vb].StrideInBytes = gfx->vb.strides[vb];
-@@ -5934,6 +5948,11 @@
+-
+-      if (gfx->vb.count > 0)
++      }
++
++      if (strides_changed)
+          BITSET_SET_COUNT(cmdbuf->state.vb.dirty, 0, gfx->vb.count);
+    }
+ }
+@@ -5474,16 +5491,20 @@
+    if (!bindingCount)
+       return;
+
+-   D3D12_VERTEX_BUFFER_VIEW *vbviews = cmdbuf->state.vb.views;
+-
++   bool changed = false;
+    for (uint32_t i = 0; i < bindingCount; i++) {
+       VK_FROM_HANDLE(dzn_buffer, buf, pBuffers[i]);
+-
+-      vbviews[firstBinding + i].BufferLocation = buf->gpuva + pOffsets[i];
+-      vbviews[firstBinding + i].SizeInBytes = buf->size - pOffsets[i];
+-   }
+-
+-   BITSET_SET_COUNT(cmdbuf->state.vb.dirty, firstBinding, bindingCount);
++      D3D12_VERTEX_BUFFER_VIEW *view = &cmdbuf->state.vb.views[firstBinding + i];
++      uint64_t location = buf->gpuva + pOffsets[i];
++      uint32_t size = buf->size - pOffsets[i];
++
++      changed |= view->BufferLocation != location || view->SizeInBytes != size;
++      view->BufferLocation = location;
++      view->SizeInBytes = size;
++   }
++
++   if (changed)
++      BITSET_SET_COUNT(cmdbuf->state.vb.dirty, firstBinding, bindingCount);
+ }
+
+ VKAPI_ATTR void VKAPI_CALL
+@@ -5934,6 +5955,11 @@
  {
     VK_FROM_HANDLE(dzn_cmd_buffer, cmdbuf, commandBuffer);
 

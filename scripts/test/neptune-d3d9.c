@@ -3,18 +3,22 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
+#include <string.h>
 
-/* Draw a blue square twice, then overwrite just the first triangle in red. */
+/* Reuse one buffer for two blue strips, then change stride and topology for red. */
 static int check_draw_state(IDirect3DDevice9 *device)
 {
     const DWORD red = 0xffff0000, blue = 0xff0000ff;
     const DWORD rgb = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
-    const struct { float x, y, z, w; DWORD color; } vertices[] = {
+    const struct { float x, y, z, w; DWORD color; } vertices[12] = {
         { 0,  0, 0, 1, ~0u}, { 0, 24, 0, 1, ~0u},
         {24,  0, 0, 1, ~0u}, {24, 24, 0, 1, ~0u},
-        /* Degenerate second list triangle. A stale strip would fill the square. */
-        {24, 24, 0, 1, ~0u}, {24, 24, 0, 1, ~0u},
+        /* At double stride, 0/2/4 fill the top right and 6/8/10 are degenerate. */
+        [4] = {24, 24, 0, 1, ~0u}, [6] = {0, 24, 0, 1, ~0u},
+        [8] = { 0, 24, 0, 1, ~0u}, [10] = {0, 24, 0, 1, ~0u},
     };
+    IDirect3DVertexBuffer9 *buffer = NULL;
+    void *data;
     IDirect3DSurface9 *target = NULL, *copy = NULL;
     D3DSURFACE_DESC desc;
     D3DLOCKED_RECT rect;
@@ -32,28 +36,36 @@ static int check_draw_state(IDirect3DDevice9 *device)
     CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(device, desc.Width, desc.Height, desc.Format,
                                                        D3DPOOL_SYSTEMMEM, &copy, NULL));
     CHECK(IDirect3DDevice9_SetFVF(device, D3DFVF_XYZRHW | D3DFVF_DIFFUSE));
+    CHECK(IDirect3DDevice9_CreateVertexBuffer(device, sizeof(vertices), D3DUSAGE_WRITEONLY,
+                                              0, D3DPOOL_DEFAULT, &buffer, NULL));
+    CHECK(IDirect3DVertexBuffer9_Lock(buffer, 0, 0, &data, 0));
+    memcpy(data, vertices, sizeof(vertices));
+    CHECK(IDirect3DVertexBuffer9_Unlock(buffer));
+    CHECK(IDirect3DDevice9_SetStreamSource(device, 0, buffer, 0, sizeof(*vertices)));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_CULLMODE, D3DCULL_NONE));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_ALPHABLENDENABLE, TRUE));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_SRCBLEND, D3DBLEND_BLENDFACTOR));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_DESTBLEND, D3DBLEND_ZERO));
     CHECK(IDirect3DDevice9_BeginScene(device));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_BLENDFACTOR, blue));
-    CHECK(IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLESTRIP, 2, vertices, sizeof(*vertices)));
+    CHECK(IDirect3DDevice9_DrawPrimitive(device, D3DPT_TRIANGLESTRIP, 0, 2));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_COLORWRITEENABLE, rgb));
-    CHECK(IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLESTRIP, 2, vertices, sizeof(*vertices)));
+    CHECK(IDirect3DDevice9_DrawPrimitive(device, D3DPT_TRIANGLESTRIP, 0, 2));
     CHECK(IDirect3DDevice9_SetRenderState(device, D3DRS_BLENDFACTOR, red));
-    CHECK(IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLELIST, 2, vertices, sizeof(*vertices)));
+    CHECK(IDirect3DDevice9_SetStreamSource(device, 0, buffer, 0, 2 * sizeof(*vertices)));
+    CHECK(IDirect3DDevice9_DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, 2));
     CHECK(IDirect3DDevice9_EndScene(device));
     CHECK(IDirect3DDevice9_GetRenderTargetData(device, target, copy));
     CHECK(IDirect3DSurface9_LockRect(copy, &rect, NULL, D3DLOCK_READONLY));
-    DWORD first = ((DWORD *)((BYTE *)rect.pBits + 4 * rect.Pitch))[4];
-    DWORD second = ((DWORD *)((BYTE *)rect.pBits + 18 * rect.Pitch))[18];
+    DWORD first = ((DWORD *)((BYTE *)rect.pBits + 10 * rect.Pitch))[18];
+    DWORD second = ((DWORD *)((BYTE *)rect.pBits + 19 * rect.Pitch))[10];
     CHECK(IDirect3DSurface9_UnlockRect(copy));
 #undef CHECK
     printf("D3D9 triangle colors %#lx and %#lx\n", first, second);
     /* The X8R8G8B8 backbuffer leaves the high byte undefined. */
     status = (first & 0xffffff) != (red & 0xffffff) || (second & 0xffffff) != (blue & 0xffffff);
 done:
+    if (buffer) IDirect3DVertexBuffer9_Release(buffer);
     if (copy) IDirect3DSurface9_Release(copy);
     if (target) IDirect3DSurface9_Release(target);
     return status;
