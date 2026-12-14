@@ -63,8 +63,8 @@ share=$run/share
 mkdir "$share"
 cp "$helper" "$share/"
 if [ "$unified" = 1 ]; then touch "$share/unified"; fi
-# Clone on APFS. The guest gets a private snapshot even if the host rebuilds.
-cp -cR "$payload" "$share/payload"
+# Follow a linked output directory so the guest gets files it can resolve.
+cp -cRH "$payload" "$share/payload"
 if [ "$GPTK_TEST" = 1 ]; then
     cp "$here/test-gptk.sh" "$share/"
 fi
@@ -76,11 +76,13 @@ cat > "$share/run.sh" <<'GUEST'
 set -eu
 exec > /mnt/guest.log 2>&1
 if [ -f /mnt/test-gptk.sh ]; then
+    # Probes need Gamescope's X server. Keep Steam out of this temporary boot.
+    trap 'systemctl --no-block poweroff' EXIT
+    ln -s /dev/null /run/systemd/user/steam.service
     systemctl --no-block start graphical.target
     status=0
     runuser -u steamos -- env HOME=/home/steamos /bin/sh /mnt/test-gptk.sh || status=$?
     echo "GPTK probe status $status"
-    systemctl --no-block poweroff
     exit "$status"
 fi
 tool=
@@ -142,7 +144,7 @@ set -- "$out/steamac-vm" --kernel "$guest/Image" --initrd "$guest/initramfs.cpio
     --gptk "$D3DMETAL_FRAMEWORK_PATH" --vulkan-driver "$vulkan_driver" --no-ssh --no-crash-reports --perf-stats \
     --control-fifo "$run/control" --log "$run/console.log"
 if [ "$GPTK_TEST" = 1 ]; then
-    "$@" >"$run/launcher.log" 2>&1
+    "$@" --headless >"$run/launcher.log" 2>&1
     grep -qx 'GPTK probe status 0' "$share/guest.log" || {
         echo "GPTK probe failed, see $share/guest.log" >&2
         exit 1
