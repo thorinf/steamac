@@ -107,6 +107,7 @@ int main(void)
     ID3D12CommandQueue *queue = NULL;
     ID3D12Fence *fence = NULL;
     HANDLE event = NULL;
+    HANDLE unrelated = NULL;
     int status = 1;
     const char *operation = "D3D12CreateDevice";
     HRESULT hr = D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_12_0,
@@ -211,6 +212,25 @@ int main(void)
         goto done;
     }
 
+    /* A timed-out caller can close its event before the queue signals it. */
+    HANDLE expired = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!expired) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        goto done;
+    }
+    operation = "SetEventOnCompletion before handle reuse";
+    hr = ID3D12Fence_SetEventOnCompletion(fence, 1, expired);
+    CloseHandle(expired);
+    if (FAILED(hr))
+        goto done;
+
+    operation = "CreateEvent";
+    unrelated = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!unrelated) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        goto done;
+    }
+
     const UINT64 signals = 512;
     unsigned stale_reads = 0;
     for (UINT64 value = 1; value <= signals; value++) {
@@ -245,6 +265,22 @@ int main(void)
         status = 2;
         goto done;
     }
+    if (WaitForSingleObject(unrelated, 0) != WAIT_TIMEOUT) {
+        puts("A late fence notification signalled an unrelated event");
+        goto done;
+    }
+
+    operation = "Blocking fence wait";
+    hr = ID3D12CommandQueue_Signal(queue, fence, signals + 1);
+    if (SUCCEEDED(hr))
+        hr = ID3D12Fence_SetEventOnCompletion(fence, signals + 1, NULL);
+    if (FAILED(hr))
+        goto done;
+    if (ID3D12Fence_GetCompletedValue(fence) != signals + 1) {
+        puts("Blocking wait returned before its fence completed");
+        goto done;
+    }
+
     HMODULE client = GetModuleHandleA("steamac-gptk.dll");
     HMODULE api = GetModuleHandleA("d3d12.dll");
     if (!client || !api || !GetProcAddress(client, "D3D12CreateDevice") ||
@@ -264,6 +300,8 @@ done:
         printf("%s failed with HRESULT %#lx\n", operation, (unsigned long)hr);
     if (event)
         CloseHandle(event);
+    if (unrelated)
+        CloseHandle(unrelated);
     if (fence)
         ID3D12Fence_Release(fence);
     if (queue)

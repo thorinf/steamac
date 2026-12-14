@@ -1,0 +1,50 @@
+Subject: [PATCH] neptune: recheck the fence on a blocking wake
+Source: osy/virtio-win-mesa, pinned by guest/neptune/source.env
+
+The guest can receive a completion event before the host publishes the
+fence value. If the slot still trails, ask the host before sleeping for
+another 20 ms. A stale wake must never complete a different wait.
+
+diff --git a/src/virtio/neptune/npt_event.c b/src/virtio/neptune/npt_event.c
+--- a/src/virtio/neptune/npt_event.c
++++ b/src/virtio/neptune/npt_event.c
+@@ -220,9 +220,7 @@
+    return (void *)tls_ev;
+ }
+
+-/* Value-poll cadence for the blocking wait.  The armed wake is the fast
+- * path (the host publishes the value before it signals); the slice only
+- * bounds the cost of a lost wake or a failed arm. */
++/* Bound the cost of a lost wake or a failed arm. */
+ #define NPT_BLOCK_SLICE_MS 20
+ /* Slices between authoritative cross-checks, and between stall reports. */
+ #define NPT_BLOCK_SYNC_SLICES 50
+@@ -233,6 +231,9 @@
+                             const struct npt_event_block_ops *ops,
+                             void *self, uint64_t value)
+ {
++   if (ops->reached(self, value))
++      return;
++
+    HANDLE ev = (HANDLE)npt_event_thread_temp_event();
+    uint64_t token = 0;
+    if (ev) {
+@@ -246,13 +247,15 @@
+
+    uint32_t slices = 0;
+    while (!ops->reached(self, value)) {
++      bool woke = false;
+       if (ev)
+-         WaitForSingleObject(ev, NPT_BLOCK_SLICE_MS);
++         woke = WaitForSingleObject(ev, NPT_BLOCK_SLICE_MS) == WAIT_OBJECT_0;
+       else
+          npt_relax_sleep_us(1000);
+       slices++;
+-      if (slices % NPT_BLOCK_SYNC_SLICES == 0 &&
+-          ops->reached_sync(self, value))
++      /* The event can beat the shared value. Check the host before sleeping again. */
++      if ((woke || slices % NPT_BLOCK_SYNC_SLICES == 0) &&
++          (ops->reached(self, value) || ops->reached_sync(self, value)))
+          return;
+       if (slices % NPT_BLOCK_STALL_SLICES == 0) {
+          npt_log("%s fence: SetEventOnCompletion(%" PRIu64 ", NULL) still "
