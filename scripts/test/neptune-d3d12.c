@@ -281,6 +281,14 @@ int main(void)
         goto done;
     }
 
+    operation = "Rewind fence";
+    hr = ID3D12Fence_Signal(fence, 0);
+    if (FAILED(hr))
+        goto done;
+    if (ID3D12Fence_GetCompletedValue(fence) != 0) {
+        puts("Fence reported the old completion after a rewind");
+        goto done;
+    }
     HMODULE client = GetModuleHandleA("steamac-gptk.dll");
     HMODULE api = GetModuleHandleA("d3d12.dll");
     if (!client || !api || !GetProcAddress(client, "D3D12CreateDevice") ||
