@@ -554,6 +554,8 @@
 #   0126       steamac: skip unroll work for culled indirect draws and restart scans
 #              when disabled. Skip runs of restart indices in parallel (STEAMAC-G).
 #              REPRO_CASE=provoking-last.
+#   0127       steamac (#172): allow DOOM Eternal's depthBounds and wideLines requests
+#              without issuing unsupported Metal commands. REPRO_CASE=doom-eternal.
 #
 # Two meson builds: (1) the host compiler tools mesa_clc + vtn_bindgen2 against Homebrew LLVM
 # (shared) and SPIRV-LLVM-Translator, installed into work/build/host-kosmickrisp/clc; (2) the driver
@@ -829,6 +831,7 @@ mv -f "$lib.tmp.$$" "$lib"
 	echo "  0124 = steamac: accumulate occlusion queries across Metal encoders"
 	echo "  0125 = steamac: report FP16 denormal preservation for native 16-bit D3D12 shaders (#174)"
 	echo "  0126 = steamac: skip culled unrolls and bound restart scans on indexed draws"
+	echo "  0127 = steamac: allow DOOM Eternal to create its Vulkan device (#172)"
 	echo
 	echo "Known gaps (host/moltenvk/repro/run.sh): transform feedback with strip geometry shaders and"
 	echo "the overflow counter (draft !44928)."
