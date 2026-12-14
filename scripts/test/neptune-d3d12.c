@@ -21,6 +21,19 @@ static DWORD WINAPI query_footprints(void *arg)
     if (WaitForSingleObject(job->start, 10000) != WAIT_OBJECT_0)
         return 1;
 
+    /* Pipeline workers share the reply ring with resource queries. */
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = { .Version = D3D_ROOT_SIGNATURE_VERSION_1_1 };
+    ID3DBlob *blob = NULL;
+    HRESULT hr = D3D12SerializeVersionedRootSignature(&desc, &blob, NULL);
+    BOOL valid = SUCCEEDED(hr) && blob && ID3D10Blob_GetBufferSize(blob) &&
+                 ID3D10Blob_GetBufferPointer(blob);
+    if (blob)
+        ID3D10Blob_Release(blob);
+    if (!valid) {
+        printf("Root signature serialization failed (HRESULT %#lx)\n", (unsigned long)hr);
+        return 4;
+    }
+
     /* Distinct widths expose a reply delivered to the wrong caller. Alternate
      * complete and partial outputs while the shared reply pool wraps. */
     D3D12_RESOURCE_DESC texture = job->texture;

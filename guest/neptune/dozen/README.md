@@ -66,8 +66,8 @@ checks wait-any and wait-all, and verifies a fill spanning two 4 MiB chunks and 
 D3D11 copies between two staging buffers that each exceed the 16 MiB map pool.
 The 64-bit probes also check D3D10 readback, the D3D10.1 entry point at feature level 10.0
 and direct D3D12 without Vulkan.
-The D3D12 check shares one device among four workers. Each requests different texture widths and
-checks full and partial replies so a result sent to the wrong worker fails the probe.
+The D3D12 check shares one device among four workers. Each serializes a versioned root signature,
+then requests different texture widths and checks full and partial replies for the correct result.
 It also checks blocking fence waits, late notifications after handle reuse, and fence rewinds.
 The second boot registers the tool in Steam.
 
